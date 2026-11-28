@@ -95,6 +95,10 @@ STATICFILES_DIRS = [BASE_DIR / "static"]
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
+# Products with hundreds of variants (colors x models) post thousands of admin
+# inline form fields; Django's default limit of 1000 rejects those saves.
+DATA_UPLOAD_MAX_NUMBER_FIELDS = 20000
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {
