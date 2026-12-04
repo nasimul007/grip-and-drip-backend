@@ -12,6 +12,9 @@ class CartItemSerializer(serializers.ModelSerializer):
     variant_name = serializers.CharField(
         source="variant.name", read_only=True, default=""
     )
+    variant_sku = serializers.CharField(
+        source="variant.sku", read_only=True, default=""
+    )
     price = serializers.SerializerMethodField()
     compare_price = serializers.SerializerMethodField()
     stock = serializers.SerializerMethodField()
@@ -21,7 +24,7 @@ class CartItemSerializer(serializers.ModelSerializer):
         model = CartItem
         fields = (
             "id", "product_id", "product_name", "product_slug",
-            "product_image", "variant_id", "variant_name", "price",
+            "product_image", "variant_id", "variant_name", "variant_sku", "price",
             "compare_price", "stock", "quantity", "total", "created_at",
         )
 
