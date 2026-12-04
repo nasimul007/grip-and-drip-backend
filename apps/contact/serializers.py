@@ -1,11 +1,23 @@
+import re
+
 from rest_framework import serializers
 from .models import ContactMessage, NewsletterSubscriber
 
 
 class ContactMessageSerializer(serializers.ModelSerializer):
+    # Required here (we reply by call / WhatsApp); blank only on old rows.
+    phone = serializers.CharField(max_length=30)
+
     class Meta:
         model = ContactMessage
-        fields = ("name", "email", "subject", "message")
+        fields = ("name", "phone", "email", "subject", "message")
+
+    def validate_phone(self, value):
+        digits = re.sub(r"[\s-]", "", value)
+        match = re.fullmatch(r"(?:\+?88)?(01[3-9]\d{8})", digits)
+        if not match:
+            raise serializers.ValidationError("Enter a valid Bangladeshi mobile number (01XXXXXXXXX).")
+        return match.group(1)
 
 
 class NewsletterSubscribeSerializer(serializers.Serializer):

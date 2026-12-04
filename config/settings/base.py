@@ -119,7 +119,8 @@ REST_FRAMEWORK = {
         "guest_order": "10/min",
         "login": "10/min",
         "register": "5/hour",
-        "contact": "5/hour",
+        # Mobile networks put many customers behind one IP, so not too tight.
+        "contact": "20/hour",
         "newsletter": "10/hour",
     },
     # Reverse proxies in front of Django. Client IPs (for throttling) are read
