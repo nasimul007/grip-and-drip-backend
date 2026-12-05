@@ -1,4 +1,5 @@
 import hashlib
+import json
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -519,3 +520,88 @@ class MetaConversionsApiTests(FreshThrottleTestCase):
         self.assertEqual(meta_capi.normalize_phone("+8801712345678"), "8801712345678")
         self.assertEqual(meta_capi.normalize_phone("008801712345678"), "8801712345678")
         self.assertEqual(meta_capi.normalize_phone("1712345678"), "8801712345678")
+
+
+@override_settings(META_PIXEL_ID="123", META_CAPI_TOKEN="token", META_CAPI_TEST_EVENT_CODE="")
+class MetaEventRelayTests(FreshThrottleTestCase):
+    """POST /api/events/: browser ViewContent / AddToCart / InitiateCheckout relayed to Meta."""
+
+    UA = "Mozilla/5.0 (Linux; Android 14) Chrome/130 Mobile"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.product = Product.objects.create(name="Earbuds", price=Decimal("1000"), sku="EAR-1", stock=10)
+        cls.variant = ProductVariant.objects.create(
+            product=cls.product, name="White", sku="EAR-1-W", price_override=Decimal("800"), stock=5,
+        )
+        cls.plain = Product.objects.create(name="Case", price=Decimal("300"), sku="CASE-1", stock=4)
+        cls.hidden = Product.objects.create(name="Old", price=Decimal("50"), sku="OLD-1", stock=4, is_active=False)
+
+    def setUp(self):
+        super().setUp()
+        post = patch.object(meta_capi, "post_in_background")
+        self.post = post.start()
+        self.addCleanup(post.stop)
+
+    def beacon(self, body, ua=UA):
+        # sendBeacon sends text/plain, which is what the view must accept.
+        return self.client.generic(
+            "POST", "/api/events/", json.dumps(body), content_type="text/plain;charset=UTF-8",
+            HTTP_USER_AGENT=ua, REMOTE_ADDR="203.0.113.9",
+        )
+
+    def body(self, **overrides):
+        body = {
+            "event_name": "AddToCart",
+            "event_id": "ev-1234567890",
+            "items": [{"product_id": self.product.id, "sku": "EAR-1-W", "quantity": 2}],
+            "fbp": "fb.1.111.222",
+            "event_source_url": "https://shop/shop/earbuds",
+        }
+        body.update(overrides)
+        return body
+
+    def test_add_to_cart_relayed_with_server_prices(self):
+        res = self.beacon(self.body(items=[
+            {"product_id": self.product.id, "sku": "EAR-1-W", "quantity": 2, "price": 1},  # client price ignored
+            {"product_id": self.plain.id, "quantity": 1},
+        ]))
+        self.assertEqual(res.status_code, 204)
+        event = self.post.call_args.args[0]
+        self.assertEqual(event["event_name"], "AddToCart")
+        self.assertEqual(event["event_id"], "ev-1234567890")
+        self.assertEqual(event["custom_data"]["content_ids"], ["EAR-1-W", f"P{self.plain.id}"])
+        self.assertEqual(event["custom_data"]["value"], 1900.0)
+        self.assertEqual(event["user_data"]["fbp"], "fb.1.111.222")
+        self.assertEqual(event["user_data"]["client_ip_address"], "203.0.113.9")
+        self.assertEqual(event["event_source_url"], "https://shop/shop/earbuds")
+
+    def test_view_content_and_initiate_checkout_accepted(self):
+        for name in ("ViewContent", "InitiateCheckout"):
+            self.assertEqual(self.beacon(self.body(event_name=name)).status_code, 204)
+        self.assertEqual(self.post.call_count, 2)
+
+    def test_other_events_and_bad_bodies_rejected(self):
+        self.assertEqual(self.beacon(self.body(event_name="Purchase")).status_code, 400)
+        self.assertEqual(self.beacon(self.body(event_id="x")).status_code, 400)
+        self.assertEqual(self.beacon(self.body(items=[])).status_code, 400)
+        self.assertEqual(self.beacon(self.body(items=[{"product_id": "abc"}])).status_code, 400)
+        res = self.client.generic("POST", "/api/events/", "not json", content_type="text/plain", HTTP_USER_AGENT=self.UA)
+        self.assertEqual(res.status_code, 400)
+        self.post.assert_not_called()
+
+    def test_bots_and_unknown_products_are_dropped_quietly(self):
+        self.assertEqual(self.beacon(self.body(), ua="Googlebot/2.1").status_code, 204)
+        self.assertEqual(self.beacon(self.body(items=[{"product_id": self.hidden.id}])).status_code, 204)
+        self.post.assert_not_called()
+
+    def test_sku_from_another_product_falls_back_to_product_id(self):
+        self.beacon(self.body(items=[{"product_id": self.plain.id, "sku": "EAR-1-W"}]))
+        event = self.post.call_args.args[0]
+        self.assertEqual(event["custom_data"]["content_ids"], [f"P{self.plain.id}"])
+        self.assertEqual(event["custom_data"]["value"], 300.0)
+
+    @override_settings(META_CAPI_TOKEN="")
+    def test_off_without_token(self):
+        self.assertEqual(self.beacon(self.body()).status_code, 204)
+        self.post.assert_not_called()

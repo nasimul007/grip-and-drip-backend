@@ -117,6 +117,8 @@ REST_FRAMEWORK = {
     ),
     "DEFAULT_THROTTLE_RATES": {
         "guest_order": "10/min",
+        # Browser ad events relayed to Meta (product views, add to cart, checkout).
+        "meta_events": "120/min",
         "login": "10/min",
         "register": "5/hour",
         # Mobile networks put many customers behind one IP, so not too tight.

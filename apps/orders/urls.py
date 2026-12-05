@@ -13,4 +13,5 @@ urlpatterns = [
     path("orders/list/", views.OrderListView.as_view(), name="order-list"),
     path("orders/<int:pk>/", views.OrderDetailView.as_view(), name="order-detail"),
     path("orders/<int:pk>/reorder/", views.OrderReorderView.as_view(), name="order-reorder"),
+    path("events/", views.MetaEventView.as_view(), name="meta-events"),
 ]

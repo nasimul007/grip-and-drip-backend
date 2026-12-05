@@ -1,3 +1,5 @@
+import json
+
 from django.db import transaction
 from django.db.models import F
 from django.shortcuts import get_object_or_404
@@ -492,3 +494,41 @@ class OrderReorderView(APIView):
         data = dict(CartSerializer(cart).data)
         data.update({"added": added, "skipped": skipped})
         return Response(data)
+
+
+class MetaEventThrottle(SimpleRateThrottle):
+    """Per client IP, signed in or not; a shopper browsing quickly stays far below it."""
+
+    scope = "meta_events"
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+
+
+class MetaEventView(APIView):
+    """
+    Relays ViewContent / AddToCart / InitiateCheckout from the browser to Meta's
+    Conversions API. Sent with navigator.sendBeacon as text/plain JSON (no CORS
+    preflight, no auth), so the body is parsed here. Always answers 204 for
+    valid input; sending happens in the background.
+    """
+
+    permission_classes = (AllowAny,)
+    authentication_classes = ()
+    throttle_classes = [MetaEventThrottle]
+    MAX_BODY = 16 * 1024
+
+    def post(self, request):
+        if not meta_capi.enabled():
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        body = request.body
+        if len(body) > self.MAX_BODY:
+            return Response({"detail": "Too large."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            payload = json.loads(body or b"{}")
+            event = meta_capi.build_browser_event(request, payload)
+        except (ValueError, meta_capi.RelayError) as exc:
+            return Response({"detail": str(exc) or "Invalid body."}, status=status.HTTP_400_BAD_REQUEST)
+        if event is not None:
+            meta_capi.post_in_background(event)
+        return Response(status=status.HTTP_204_NO_CONTENT)
