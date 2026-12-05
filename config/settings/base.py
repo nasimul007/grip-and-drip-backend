@@ -153,6 +153,25 @@ SIMPLE_JWT = {
     "USER_ID_FIELD": "id",
 }
 
+# Meta Conversions API (server-side Purchase / OrderConfirmed events).
+# Off unless both the pixel id and the access token are set.
+META_PIXEL_ID = config("META_PIXEL_ID", default="")
+META_CAPI_TOKEN = config("META_CAPI_TOKEN", default="")
+# From Events Manager > Test events, to see server events there while testing. Remove after.
+META_CAPI_TEST_EVENT_CODE = config("META_CAPI_TEST_EVENT_CODE", default="")
+META_GRAPH_VERSION = config("META_GRAPH_VERSION", default="v24.0")
+
+# Conversions API results go to the app log (journalctl -u gunicorn) so sends and
+# rejections can be checked on the server.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "loggers": {
+        "apps.orders.meta_capi": {"handlers": ["console"], "level": "INFO", "propagate": False},
+    },
+}
+
 CORS_ALLOWED_ORIGINS = config(
     "CORS_ALLOWED_ORIGINS", default="http://localhost:3000,http://127.0.0.1:3000"
 ).split(",")

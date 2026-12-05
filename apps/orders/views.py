@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.throttling import SimpleRateThrottle
 from apps.products.models import Product, ProductVariant
+from . import meta_capi
 from .pricing import available_stock, cart_line_image, unit_price
 from .models import (
     Cart, CartItem, Order, OrderItem, ShippingAddress, ShippingRate,
@@ -328,6 +329,7 @@ class OrderCreateView(APIView):
                 notes=valid.get("notes", ""),
                 payment_method=valid.get("payment_method", "cash"),
                 payment_details=valid.get("payment_details", {}),
+                tracking=meta_capi.tracking_from_request(request, valid.get("tracking")),
             )
 
             for line in locked_lines:
@@ -347,6 +349,7 @@ class OrderCreateView(APIView):
                     price=float(unit_price(product, variant)),
                     quantity=quantity,
                     variant_name=variant.name if variant else "",
+                    catalog_id=meta_capi.catalog_id(product, variant),
                 )
 
                 # Decrement stock atomically (rows are locked + validated above,
@@ -373,6 +376,8 @@ class OrderCreateView(APIView):
 
             if user is not None:
                 user.cart.items.all().delete()
+
+            meta_capi.send_purchase(order)
 
         return Response(
             OrderDetailSerializer(order).data, status=status.HTTP_201_CREATED

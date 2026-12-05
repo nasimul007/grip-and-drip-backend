@@ -93,6 +93,9 @@ class Order(models.Model):
     shipping_cost = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     total = models.DecimalField(max_digits=10, decimal_places=2)
     notes = models.TextField(blank=True)
+    # Browser context from checkout (IP, user agent, Meta cookies) for the
+    # Conversions API events sent when the order is placed and confirmed.
+    tracking = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -122,15 +125,23 @@ class Order(models.Model):
             self.order_number = number
 
         was_cancelled = False
+        was_confirmed = False
         if self.pk and not kwargs.get("force_insert"):
             previous = Order.objects.filter(pk=self.pk).first()
             if previous and previous.status != "cancelled" and self.status == "cancelled":
                 was_cancelled = True
+            # First move out of "pending" to a live status: staff reached a real buyer.
+            if previous and previous.status == "pending" and self.status not in ("pending", "cancelled"):
+                was_confirmed = True
 
         super().save(*args, **kwargs)
 
         if was_cancelled:
             self.restock_items()
+        if was_confirmed:
+            from . import meta_capi
+
+            meta_capi.send_order_confirmed(self)
 
     def restock_items(self):
         """Return reserved stock to products/variants when an order is cancelled."""
@@ -159,6 +170,8 @@ class OrderItem(models.Model):
     price = models.DecimalField(max_digits=10, decimal_places=2)
     quantity = models.PositiveIntegerField()
     variant_name = models.CharField(max_length=255, blank=True)
+    # Product feed / pixel item id: variant SKU, else P<product id>.
+    catalog_id = models.CharField(max_length=100, blank=True)
 
     def __str__(self):
         return f"{self.product_name} x {self.quantity}"

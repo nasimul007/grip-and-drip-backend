@@ -159,6 +159,15 @@ class OrderCreateSerializer(serializers.Serializer):
         required=False,
     )
     items = OrderCreateItemSerializer(many=True, required=False, max_length=50)
+    # Meta cookies (_fbp/_fbc) and page URL from the browser, for server-side ad events.
+    tracking = serializers.DictField(
+        child=serializers.CharField(max_length=500, allow_blank=True),
+        required=False,
+    )
+
+    def validate_tracking(self, value):
+        allowed = ("fbp", "fbc", "event_source_url")
+        return {k: v for k, v in value.items() if k in allowed}
 
     def validate_payment_details(self, value):
         if len(value) > 5:

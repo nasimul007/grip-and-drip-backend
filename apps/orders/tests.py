@@ -1,12 +1,16 @@
+import hashlib
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.test import override_settings
 from rest_framework.test import APITestCase
 
 from apps.categories.models import Category
 from apps.products.models import Product, ProductVariant
 
+from . import meta_capi
 from .models import Cart, Order, OrderItem, ShippingRate
 
 User = get_user_model()
@@ -400,3 +404,118 @@ class OrderReorderTests(APITestCase):
         self.assertEqual(self.client.post(f"/api/orders/{self.order.id}/reorder/").status_code, 404)
         self.client.force_authenticate(None)
         self.assertEqual(self.client.post(f"/api/orders/{self.order.id}/reorder/").status_code, 401)
+
+
+@override_settings(META_PIXEL_ID="123", META_CAPI_TOKEN="token", META_CAPI_TEST_EVENT_CODE="")
+class MetaConversionsApiTests(FreshThrottleTestCase):
+    """Server-side Purchase / OrderConfirmed events (Meta's API is mocked)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.rate = ShippingRate.objects.create(area_type="inside_dhaka", charge=Decimal("60"))
+        cls.product = Product.objects.create(name="Earbuds", price=Decimal("1000"), sku="EAR-1", stock=10)
+        cls.variant = ProductVariant.objects.create(
+            product=cls.product, name="White", sku="EAR-1-W", price_override=Decimal("800"), stock=5,
+        )
+        cls.plain = Product.objects.create(name="Case", price=Decimal("300"), sku="CASE-1", stock=4)
+
+    def setUp(self):
+        super().setUp()
+        # Run sends inline (no thread) and capture what would go to Meta.
+        patcher = patch.object(meta_capi, "_send_in_background", side_effect=meta_capi._send)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        post = patch.object(meta_capi, "_post")
+        self.post = post.start()
+        self.addCleanup(post.stop)
+
+    def place_order(self):
+        body = {
+            "shipping_rate_id": self.rate.id,
+            "payment_method": "cash",
+            "shipping_address": {
+                "full_name": "Rahim Uddin", "phone": "01712-345678",
+                "address_line1": "House 1", "city": "Dhanmondi, Dhaka",
+                "state": "Dhaka", "country": "Bangladesh",
+            },
+            "items": [
+                {"product_id": self.product.id, "variant_id": self.variant.id, "quantity": 2},
+                {"product_id": self.plain.id, "quantity": 1},
+            ],
+            "tracking": {"fbp": "fb.1.111.222", "fbc": "fb.1.111.abc", "event_source_url": "https://shop/checkout", "junk": "x"},
+        }
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.client.post(
+                "/api/orders/", body, format="json",
+                HTTP_USER_AGENT="TestBrowser/1.0", REMOTE_ADDR="203.0.113.9",
+            )
+        self.assertEqual(res.status_code, 201, res.data)
+        return Order.objects.get(pk=res.data["id"])
+
+    def sent_event(self, call_index=-1):
+        events = self.post.call_args_list[call_index].args[0]
+        self.assertEqual(len(events), 1)
+        return events[0]
+
+    def test_purchase_sent_with_matching_ids_and_hashed_customer(self):
+        order = self.place_order()
+        event = self.sent_event()
+        self.assertEqual(event["event_name"], "Purchase")
+        self.assertEqual(event["event_id"], f"order-{order.order_number}")  # same as the browser pixel
+        self.assertEqual(event["action_source"], "website")
+        self.assertEqual(event["event_source_url"], "https://shop/checkout")
+
+        user = event["user_data"]
+        sha = lambda v: hashlib.sha256(v.encode()).hexdigest()
+        self.assertEqual(user["ph"], [sha("8801712345678")])
+        self.assertEqual(user["external_id"], [sha("8801712345678")])
+        self.assertEqual(user["fn"], [sha("rahim")])
+        self.assertEqual(user["ln"], [sha("uddin")])
+        self.assertEqual(user["ct"], [sha("dhaka")])
+        self.assertEqual(user["country"], [sha("bd")])
+        self.assertEqual(user["fbp"], "fb.1.111.222")
+        self.assertEqual(user["fbc"], "fb.1.111.abc")
+        self.assertEqual(user["client_user_agent"], "TestBrowser/1.0")
+        self.assertEqual(user["client_ip_address"], "203.0.113.9")
+        self.assertNotIn("junk", order.tracking)
+
+        data = event["custom_data"]
+        self.assertEqual(data["currency"], "BDT")
+        self.assertEqual(data["value"], float(order.total))
+        self.assertEqual(sorted(data["content_ids"]), ["EAR-1-W", f"P{self.plain.id}"])
+        self.assertEqual(data["num_items"], 3)
+
+    def test_order_confirmed_sent_once_when_leaving_pending(self):
+        order = self.place_order()
+        self.post.reset_mock()
+
+        order.status = "confirmed"
+        with self.captureOnCommitCallbacks(execute=True):
+            order.save()
+        event = self.sent_event()
+        self.assertEqual(event["event_name"], "OrderConfirmed")
+        self.assertEqual(event["event_id"], f"confirmed-{order.order_number}")
+
+        order.status = "shipped"
+        with self.captureOnCommitCallbacks(execute=True):
+            order.save()
+        self.assertEqual(self.post.call_count, 1)
+
+    def test_cancelling_a_pending_order_sends_nothing(self):
+        order = self.place_order()
+        self.post.reset_mock()
+        order.status = "cancelled"
+        with self.captureOnCommitCallbacks(execute=True):
+            order.save()
+        self.post.assert_not_called()
+
+    @override_settings(META_CAPI_TOKEN="")
+    def test_off_without_token(self):
+        self.place_order()
+        self.post.assert_not_called()
+
+    def test_phone_normalization(self):
+        self.assertEqual(meta_capi.normalize_phone("01712-345678"), "8801712345678")
+        self.assertEqual(meta_capi.normalize_phone("+8801712345678"), "8801712345678")
+        self.assertEqual(meta_capi.normalize_phone("008801712345678"), "8801712345678")
+        self.assertEqual(meta_capi.normalize_phone("1712345678"), "8801712345678")

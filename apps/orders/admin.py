@@ -43,7 +43,7 @@ class OrderAdmin(admin.ModelAdmin):
     search_fields = ("order_number", "user__email", "user__username")
     inlines = [OrderItemInline, ShippingAddressInline]
     readonly_fields = (
-        "order_number", "subtotal", "shipping_cost", "total"
+        "order_number", "subtotal", "shipping_cost", "total", "tracking"
     )
 
 
